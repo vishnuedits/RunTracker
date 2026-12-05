@@ -34,13 +34,20 @@ workflows:
         script: flutter pub get
       - name: Generate app icon
         script: dart run flutter_launcher_icons
-      - name: Disable lint
+      - name: Gradle fixes
         script: |
           mkdir -p $HOME/.gradle
           cat > $HOME/.gradle/init.gradle <<'EOF'
           allprojects {
             tasks.configureEach { t ->
               if (t.name.toLowerCase().contains('lintvital')) { t.enabled = false }
+            }
+          }
+          gradle.beforeProject { p ->
+            p.afterEvaluate {
+              if (p.hasProperty('android')) {
+                try { p.android.compileSdk = 36 } catch (Throwable e) { }
+              }
             }
           }
           EOF
