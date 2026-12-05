@@ -1,0 +1,26 @@
+workflows:
+  android-apk:
+    name: RunTrack APK
+    instance_type: linux_x2
+    max_build_duration: 30
+    environment:
+      flutter: stable
+    scripts:
+      - name: Create Android project
+        script: |
+          flutter create --platforms=android --org com.runtrack --project-name runtrack .
+          rm -rf test
+          python3 - <<'PY'
+          p='android/app/src/main/AndroidManifest.xml'
+          s=open(p).read()
+          names=['INTERNET','ACCESS_FINE_LOCATION','ACCESS_COARSE_LOCATION','FOREGROUND_SERVICE','FOREGROUND_SERVICE_LOCATION','POST_NOTIFICATIONS','WAKE_LOCK']
+          perms=''.join('<uses-permission android:name="android.permission.%s"/>\n' % n for n in names)
+          s=s.replace('<application',perms+'<application',1)
+          open(p,'w').write(s)
+          PY
+      - name: Get packages
+        script: flutter pub get
+      - name: Build APK
+        script: flutter build apk --release
+    artifacts:
+      - build/app/outputs/flutter-apk/app-release.apk
