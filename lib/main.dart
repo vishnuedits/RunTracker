@@ -2423,7 +2423,7 @@ class RoutePainter extends CustomPainter {
     final sc = math.min((s.width - 2 * pad) / w, (s.height - 2 * pad) / h);
     final ox = (s.width - w * sc) / 2, oy = (s.height - h * sc) / 2;
     Offset f(LatLng p) => Offset(ox + (p.longitude - minLng) * kx * sc, oy + (maxLat - p.latitude) * sc);
-    final path = Path()..moveTo(f(pts.first).dx, f(pts.first).dy);
+    final path = ui.Path()..moveTo(f(pts.first).dx, f(pts.first).dy);
     for (final p in pts.skip(1)) {
       final o = f(p);
       path.lineTo(o.dx, o.dy);
