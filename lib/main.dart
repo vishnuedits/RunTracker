@@ -108,7 +108,7 @@ class Store extends ChangeNotifier {
     return b;
   }
 
-  int? bestKmSplit {
+  int? get bestKmSplit {
     int? b;
     for (final r in runs) {
       if (((r['su'] as String?) ?? 'km') != 'km') continue;
