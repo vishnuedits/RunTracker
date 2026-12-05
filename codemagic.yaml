@@ -11,13 +11,24 @@ workflows:
           flutter create --platforms=android --org com.runtrack --project-name runtrack .
           rm -rf test
           python3 - <<'PY'
+          import re, glob
           p='android/app/src/main/AndroidManifest.xml'
           s=open(p).read()
-          names=['INTERNET','ACCESS_FINE_LOCATION','ACCESS_COARSE_LOCATION','FOREGROUND_SERVICE','FOREGROUND_SERVICE_LOCATION','POST_NOTIFICATIONS','WAKE_LOCK']
-          perms=''.join('<uses-permission android:name="android.permission.%s"/>\n' % n for n in names)
+          names=['INTERNET','ACCESS_FINE_LOCATION','ACCESS_COARSE_LOCATION','FOREGROUND_SERVICE','FOREGROUND_SERVICE_LOCATION','POST_NOTIFICATIONS','WAKE_LOCK','BLUETOOTH','BLUETOOTH_ADMIN','BLUETOOTH_SCAN','BLUETOOTH_CONNECT','RECORD_AUDIO','com.android.alarm.permission.SET_ALARM']
+          perms=''.join('<uses-permission android:name="%s"/>\n' % (n if '.' in n else 'android.permission.'+n) for n in names)
+          q='<intent><action android:name="android.speech.RecognitionService"/></intent>\n<intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>\n'
+          if '<queries>' in s:
+              s=s.replace('<queries>','<queries>\n'+q,1)
+          else:
+              s=s.replace('<application','<queries>\n'+q+'</queries>\n<application',1)
           s=s.replace('<application',perms+'<application',1)
           s=s.replace('android:label="runtrack"','android:label="RunTracker"')
           open(p,'w').write(s)
+          for f in glob.glob('android/app/build.gradle*'):
+              g=open(f).read()
+              kts=f.endswith('.kts')
+              g=re.sub(r'minSdk(Version)?\s*=?\s*flutter\.minSdkVersion', 'minSdk = maxOf(flutter.minSdkVersion, 24)' if kts else 'minSdkVersion Math.max(flutter.minSdkVersion, 24)', g)
+              open(f,'w').write(g)
           PY
       - name: Get packages
         script: flutter pub get
@@ -33,6 +44,10 @@ workflows:
             }
           }
           EOF
+      - name: Use fixed signing key
+        script: |
+          mkdir -p $HOME/.android
+          cp signing/debug.keystore $HOME/.android/debug.keystore
       - name: Build APK
         script: flutter build apk --release
     artifacts:
