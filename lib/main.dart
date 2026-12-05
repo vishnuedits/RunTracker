@@ -3993,3 +3993,383 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
     );
   }
 }
+
+// =====================================================================
+//                Google account + cloud backup (Firebase)
+// =====================================================================
+const kFbProject = 'runtrack-c9a37';
+const kFbApiKey = 'AIzaSyDX-D1NHDapmXiLe2qoZdEhrZLVBmRfzeg';
+const kWebClientId = '102295108049-h0btic43pl38d32i8opm9hhjg3m1bb35.apps.googleusercontent.com';
+const kApkCert = '13A731186FA574C2364DAC6F232619812336071D';
+
+String fmtStamp(String iso) {
+  if (iso.isEmpty) return 'Never';
+  try {
+    final d = DateTime.parse(iso).toLocal();
+    return '${fmtDate(d)} ${two(d.hour)}:${two(d.minute)}';
+  } catch (_) {
+    return 'Never';
+  }
+}
+
+class Cloud extends ChangeNotifier {
+  static final Cloud i = Cloud._();
+  Cloud._();
+
+  static final _vault = FlutterSecureStorage(aOptions: AndroidOptions(encryptedSharedPreferences: true));
+  String uid = '', email = '', name = '', photo = '', refresh = '', idTok = '';
+  DateTime exp = DateTime.fromMillisecondsSinceEpoch(0);
+  bool busy = false;
+  String msg = '';
+  bool _gsInit = false, _loaded = false;
+
+  bool get signedIn => uid.isNotEmpty && refresh.isNotEmpty;
+
+  Map<String, String> get _keyHeaders => {
+        'Content-Type': 'application/json',
+        'X-Android-Package': 'com.runtrack.runtrack',
+        'X-Android-Cert': kApkCert,
+      };
+
+  String get _base => 'https://firestore.googleapis.com/v1/projects/$kFbProject/databases/(default)/documents';
+  String get _doc => 'projects/$kFbProject/databases/(default)/documents';
+
+  Future<void> load() async {
+    if (_loaded) return;
+    _loaded = true;
+    try {
+      final s = await _vault.read(key: 'cloud_session');
+      if (s != null) {
+        final m = jsonDecode(s) as Map<String, dynamic>;
+        uid = m['uid'] as String? ?? '';
+        email = m['email'] as String? ?? '';
+        name = m['name'] as String? ?? '';
+        photo = m['photo'] as String? ?? '';
+        refresh = m['refresh'] as String? ?? '';
+      }
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  Future<void> _save() async {
+    try {
+      await _vault.write(
+        key: 'cloud_session',
+        value: jsonEncode({'uid': uid, 'email': email, 'name': name, 'photo': photo, 'refresh': refresh}),
+      );
+    } catch (_) {}
+  }
+
+  String _err(http.Response r) {
+    try {
+      final j = jsonDecode(utf8.decode(r.bodyBytes));
+      final st = j['error']?['status'];
+      final m = j['error']?['message'];
+      if (st == 'PERMISSION_DENIED') return 'Permission denied. Set the Firestore rules in the Firebase console.';
+      if (m != null) return m.toString();
+    } catch (_) {}
+    return 'Server error ${r.statusCode}';
+  }
+
+  Future<bool> signIn() async {
+    if (busy) return false;
+    busy = true;
+    msg = '';
+    notifyListeners();
+    try {
+      final gs = GoogleSignIn.instance;
+      if (!_gsInit) {
+        await gs.initialize(serverClientId: kWebClientId);
+        _gsInit = true;
+      }
+      final acct = await gs.authenticate();
+      final idToken = acct.authentication.idToken;
+      if (idToken == null) throw 'Google did not return a token.';
+      final r = await http
+          .post(
+            Uri.parse('https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=$kFbApiKey'),
+            headers: _keyHeaders,
+            body: jsonEncode({
+              'postBody': 'id_token=$idToken&providerId=google.com',
+              'requestUri': 'http://localhost',
+              'returnIdpCredential': true,
+              'returnSecureToken': true,
+            }),
+          )
+          .timeout(const Duration(seconds: 30));
+      if (r.statusCode != 200) throw _err(r);
+      final j = jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
+      uid = j['localId'] as String;
+      email = (j['email'] ?? acct.email).toString();
+      name = (j['displayName'] ?? '').toString();
+      photo = (j['photoUrl'] ?? '').toString();
+      refresh = j['refreshToken'] as String;
+      idTok = j['idToken'] as String;
+      exp = DateTime.now().add(Duration(seconds: int.tryParse('${j['expiresIn']}') ?? 3000));
+      await _save();
+      msg = 'Signed in as $email';
+      return true;
+    } catch (e) {
+      final s = e.toString();
+      msg = s.toLowerCase().contains('cancel') ? 'Sign-in cancelled.' : 'Sign-in failed: $s';
+      return false;
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> signOut() async {
+    try {
+      if (_gsInit) await GoogleSignIn.instance.signOut();
+    } catch (_) {}
+    uid = '';
+    email = '';
+    name = '';
+    photo = '';
+    refresh = '';
+    idTok = '';
+    msg = 'Signed out';
+    try { await _vault.delete(key: 'cloud_session'); } catch (_) {}
+    notifyListeners();
+  }
+
+  Future<String?> _token() async {
+    if (!signedIn) return null;
+    if (idTok.isNotEmpty && DateTime.now().isBefore(exp.subtract(const Duration(minutes: 2)))) return idTok;
+    try {
+      final r = await http
+          .post(
+            Uri.parse('https://securetoken.googleapis.com/v1/token?key=$kFbApiKey'),
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+              'X-Android-Package': 'com.runtrack.runtrack',
+              'X-Android-Cert': kApkCert,
+            },
+            body: 'grant_type=refresh_token&refresh_token=${Uri.encodeQueryComponent(refresh)}',
+          )
+          .timeout(const Duration(seconds: 30));
+      if (r.statusCode != 200) return null;
+      final j = jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
+      idTok = j['id_token'] as String;
+      refresh = (j['refresh_token'] ?? refresh).toString();
+      exp = DateTime.now().add(Duration(seconds: int.tryParse('${j['expires_in']}') ?? 3000));
+      await _save();
+      return idTok;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Map<String, dynamic> _runWrite(Map<String, dynamic> r) => {
+        'update': {
+          'name': '$_doc/users/$uid/runs/${r['id']}',
+          'fields': {
+            'data': {'stringValue': jsonEncode(r)},
+            'date': {'stringValue': r['date'].toString()},
+          },
+        },
+      };
+
+  Map<String, dynamic> _profileWrite() {
+    final st = jsonDecode(Store.i.exportJson())['settings'];
+    return {
+      'update': {
+        'name': '$_doc/users/$uid/meta/profile',
+        'fields': {
+          'data': {'stringValue': jsonEncode(st)},
+        },
+      },
+    };
+  }
+
+  Future<void> _commit(List<Map<String, dynamic>> writes) async {
+    final t = await _token();
+    if (t == null) throw 'Session expired. Please sign in again.';
+    final r = await http
+        .post(
+          Uri.parse('$_base:commit'),
+          headers: {'Authorization': 'Bearer $t', 'Content-Type': 'application/json'},
+          body: jsonEncode({'writes': writes}),
+        )
+        .timeout(const Duration(seconds: 40));
+    if (r.statusCode != 200) throw _err(r);
+  }
+
+  Future<void> backupAll() async {
+    if (busy) return;
+    if (!signedIn) {
+      msg = 'Please sign in first.';
+      notifyListeners();
+      return;
+    }
+    busy = true;
+    msg = 'Backing up...';
+    notifyListeners();
+    try {
+      final s = Store.i;
+      final writes = <Map<String, dynamic>>[for (final r in s.runs) _runWrite(r), _profileWrite()];
+      for (var k = 0; k < writes.length; k += 20) {
+        final end = math.min(k + 20, writes.length);
+        await _commit(writes.sublist(k, end));
+        msg = 'Backing up $end / ${writes.length}';
+        notifyListeners();
+      }
+      s.cloudLast = DateTime.now().toIso8601String();
+      s.save();
+      msg = 'Backup complete: ${s.runs.length} runs saved to the cloud.';
+    } catch (e) {
+      msg = 'Backup failed: $e';
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> restore() async {
+    if (busy) return;
+    if (!signedIn) {
+      msg = 'Please sign in first.';
+      notifyListeners();
+      return;
+    }
+    busy = true;
+    msg = 'Restoring...';
+    notifyListeners();
+    try {
+      final t = await _token();
+      if (t == null) throw 'Session expired. Please sign in again.';
+      final h = {'Authorization': 'Bearer $t'};
+      final runs = <Map<String, dynamic>>[];
+      String? page;
+      do {
+        final url = '$_base/users/$uid/runs?pageSize=200${page == null ? '' : '&pageToken=${Uri.encodeQueryComponent(page)}'}';
+        final r = await http.get(Uri.parse(url), headers: h).timeout(const Duration(seconds: 40));
+        if (r.statusCode != 200) throw _err(r);
+        final j = jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
+        for (final d in (j['documents'] as List? ?? [])) {
+          final s = d['fields']?['data']?['stringValue'];
+          if (s is String) {
+            try { runs.add(Map<String, dynamic>.from(jsonDecode(s) as Map)); } catch (_) {}
+          }
+        }
+        page = j['nextPageToken'] as String?;
+      } while (page != null && page.isNotEmpty);
+      Object? settings;
+      final pr = await http.get(Uri.parse('$_base/users/$uid/meta/profile'), headers: h).timeout(const Duration(seconds: 30));
+      if (pr.statusCode == 200) {
+        final s = jsonDecode(utf8.decode(pr.bodyBytes))['fields']?['data']?['stringValue'];
+        if (s is String) settings = jsonDecode(s);
+      }
+      final n = Store.i.importJson(jsonEncode({'runs': runs, 'settings': settings}));
+      msg = n == 0 ? 'Restored. Nothing new to add (found ${runs.length} runs in the cloud).' : 'Restored. $n runs added from the cloud.';
+    } catch (e) {
+      msg = 'Restore failed: $e';
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> deleteRun(String id) async {
+    if (!signedIn) return;
+    try {
+      await _commit([
+        {'delete': '$_doc/users/$uid/runs/$id'}
+      ]);
+    } catch (_) {}
+  }
+
+  Future<void> autoBackup(Map<String, dynamic> r) async {
+    if (!signedIn || !Store.i.cloudAuto) return;
+    try {
+      await _commit([_runWrite(r), _profileWrite()]);
+      Store.i.cloudLast = DateTime.now().toIso8601String();
+      Store.i.save();
+    } catch (_) {}
+  }
+}
+
+class CloudPage extends StatelessWidget {
+  const CloudPage({super.key});
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Listenable.merge([Cloud.i, Store.i]),
+        builder: (context, _) {
+          final c = Cloud.i, s = Store.i;
+          return Scaffold(
+            appBar: AppBar(title: const Text('Google account & cloud backup')),
+            body: ListView(padding: const EdgeInsets.all(18), children: [
+              if (!c.signedIn) ...[
+                const SizedBox(height: 12),
+                const Icon(Icons.cloud_sync_outlined, size: 72),
+                const SizedBox(height: 12),
+                const Text(
+                  'Sign in with your Google account to back up your runs, routes and profile to the cloud, and restore them on a new phone.',
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 20),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 16)),
+                  onPressed: c.busy
+                      ? null
+                      : () async {
+                          final ok = await c.signIn();
+                          if (ok && s.runs.isEmpty) await c.restore();
+                        },
+                  icon: const Icon(Icons.login),
+                  label: Text(c.busy ? 'Signing in...' : 'Sign in with Google'),
+                ),
+              ] else ...[
+                Center(
+                  child: CircleAvatar(
+                    radius: 40,
+                    backgroundImage: c.photo.isNotEmpty ? NetworkImage(c.photo) : null,
+                    child: c.photo.isEmpty ? const Icon(Icons.person, size: 40) : null,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Center(child: Text(c.name.isEmpty ? 'Signed in' : c.name, style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold))),
+                Center(child: Text(c.email)),
+                const SizedBox(height: 16),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Auto backup after every run'),
+                  value: s.cloudAuto,
+                  onChanged: (v) { s.cloudAuto = v; s.save(); },
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.history),
+                  title: const Text('Last backup'),
+                  trailing: Text(fmtStamp(s.cloudLast)),
+                ),
+                const SizedBox(height: 8),
+                FilledButton.icon(
+                  onPressed: c.busy ? null : c.backupAll,
+                  icon: const Icon(Icons.cloud_upload_outlined),
+                  label: const Text('Back up now'),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: c.busy ? null : c.restore,
+                  icon: const Icon(Icons.cloud_download_outlined),
+                  label: const Text('Restore from cloud'),
+                ),
+                const SizedBox(height: 6),
+                const Text('Restore adds missing runs and loads your saved profile and settings. It never deletes your current runs.', style: TextStyle(fontSize: 12)),
+                const SizedBox(height: 16),
+                TextButton.icon(
+                  onPressed: c.busy ? null : c.signOut,
+                  icon: const Icon(Icons.logout),
+                  label: const Text('Sign out'),
+                ),
+              ],
+              if (c.busy) const Padding(padding: EdgeInsets.only(top: 14), child: LinearProgressIndicator()),
+              if (c.msg.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 14), child: Text(c.msg, style: const TextStyle(fontWeight: FontWeight.bold))),
+            ]),
+          );
+        },
+      );
+}
