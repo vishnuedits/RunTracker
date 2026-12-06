@@ -14,9 +14,9 @@ workflows:
           import re, glob
           p='android/app/src/main/AndroidManifest.xml'
           s=open(p).read()
-          names=['INTERNET','ACCESS_FINE_LOCATION','ACCESS_COARSE_LOCATION','FOREGROUND_SERVICE','FOREGROUND_SERVICE_LOCATION','POST_NOTIFICATIONS','WAKE_LOCK','BLUETOOTH','BLUETOOTH_ADMIN','BLUETOOTH_SCAN','BLUETOOTH_CONNECT','RECORD_AUDIO','com.android.alarm.permission.SET_ALARM']
+          names=['INTERNET','ACCESS_FINE_LOCATION','ACCESS_COARSE_LOCATION','FOREGROUND_SERVICE','FOREGROUND_SERVICE_LOCATION','POST_NOTIFICATIONS','WAKE_LOCK','BLUETOOTH','BLUETOOTH_ADMIN','BLUETOOTH_SCAN','BLUETOOTH_CONNECT','com.android.alarm.permission.SET_ALARM']
           perms=''.join('<uses-permission android:name="%s"/>\n' % (n if '.' in n else 'android.permission.'+n) for n in names)
-          q='<intent><action android:name="android.speech.RecognitionService"/></intent>\n<intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>\n'
+          q='<intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>\n'
           if '<queries>' in s:
               s=s.replace('<queries>','<queries>\n'+q,1)
           else:
@@ -55,7 +55,13 @@ workflows:
         script: |
           mkdir -p $HOME/.android
           cp signing/debug.keystore $HOME/.android/debug.keystore
+          if [ -n "$ANDROID_USER_HOME" ]; then mkdir -p "$ANDROID_USER_HOME"; cp signing/debug.keystore "$ANDROID_USER_HOME/debug.keystore"; fi
+          if [ -n "$ANDROID_SDK_HOME" ]; then mkdir -p "$ANDROID_SDK_HOME/.android"; cp signing/debug.keystore "$ANDROID_SDK_HOME/.android/debug.keystore"; fi
+          keytool -list -keystore signing/debug.keystore -storepass android | head -5
       - name: Build APK
         script: flutter build apk --release
+      - name: Show APK signing key
+        script: |
+          keytool -printcert -jarfile build/app/outputs/flutter-apk/app-release.apk | grep -E "SHA1|SHA256" || true
     artifacts:
       - build/app/outputs/flutter-apk/app-release.apk
